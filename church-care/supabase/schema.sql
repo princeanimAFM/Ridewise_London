@@ -176,9 +176,10 @@ $$;
 -- ---------- two-step sign-in ----------
 -- The pastor and the PA use an authenticator app as a second step after their email code or Google sign-in, so someone who
 -- gets into their email still can't open the most private parts of Church Care (prayer requests, care notes). Group leaders
--- and the welcome team don't need it, even if they once set it up (owner's decision, 29 November 2026). A pastor or PA who
--- hasn't set it up could still come in without it until care.second_step_from(). A member may turn it on for themselves;
--- then they need it. Supabase marks a sign-in that passed the second step with aal = 'aal2'.
+-- and the welcome team don't need it, even if they once set it up (owner's decision, 29 November 2026), and neither do
+-- members or anyone else whose account has an authenticator (the AFM HUB app shares these accounts and its admins have one;
+-- owner's decision, 30 November 2026). A pastor or PA who hasn't set it up could still come in without it until
+-- care.second_step_from(). Supabase marks a sign-in that passed the second step with aal = 'aal2'.
 create or replace function care.second_step_from() returns timestamptz language sql immutable as $$ select timestamptz '2026-11-28 00:00:00+00' $$;
 create or replace function care.has_second_step() returns boolean language sql stable security definer set search_path = care, public as $$
   select exists (select 1 from auth.mfa_factors f where f.user_id = auth.uid() and f.status = 'verified')
@@ -197,9 +198,9 @@ create or replace function care.me_any() returns care.staff language sql stable 
   order by s.created_at limit 1
 $$;
 revoke all on function care.me_any() from public, anon, authenticated;
--- True for a signed-in group leader or welcome team member: they don't need the second step.
+-- True for everyone except the pastor and the PA: they are the only ones asked for the second step.
 create or replace function care.second_step_exempt() returns boolean language sql stable security definer set search_path = care, public as $$
-  select coalesce((select s.role <> all (care.second_step_roles()) from care.me_any() s where s.id is not null), false)
+  select not coalesce((select s.role = any (care.second_step_roles()) from care.me_any() s where s.id is not null), false)
 $$;
 -- The signed-in team member. The pastor and the PA once they have passed the second step (or while they could still come
 -- in without it); leaders and the welcome team straight away. Every team check (my_role, has_area, my_group, the table
@@ -209,7 +210,7 @@ create or replace function care.me() returns care.staff language sql stable secu
   where s.id is not null and (s.role <> all (care.second_step_roles()) or care.passed_second_step()
                               or (not care.has_second_step() and now() < care.second_step_from()))
 $$;
--- A member who turned the second step on needs it too (leaders and the welcome team don't, even if they set it up).
+-- A member's sign-in counts straight away, even if their account has an authenticator (only the pastor and the PA need it).
 create or replace function care.member_ok() returns boolean language sql stable as $$
   select care.passed_second_step() or not care.has_second_step() or care.second_step_exempt()
 $$;

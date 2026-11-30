@@ -166,8 +166,8 @@
       $('signout').hidden = false;
       return Store.twoStep().then(function (two) {
         return Store.me(session).then(function (me) {
-          // the pastor and the PA (and members who turned it on): the authenticator app's code, or setting the app up first.
-          // Group leaders and the welcome team go straight in.
+          // only the pastor and the PA: the authenticator app's code, or setting the app up first.
+          // Everyone else goes straight in, even if their account has an authenticator (the AFM HUB's admins have one).
           if (me && me.kind === 'second_step') return two.factor ? twoStepCode(two.factor, boot) : twoStepSetup({ required: true });
           if (!me) return notOnTeam(session.user.email || (session.user.phone ? '+' + session.user.phone : 'This account'));
           // team members who haven't set it up yet are asked each time the app opens, until the date it becomes needed
@@ -190,7 +190,8 @@
     $('nav').hidden = true; $('fab').hidden = true;
     $('hello').textContent = 'One more step'; $('sub').textContent = C.church;
     $('main').innerHTML = '<div class="card top" style="margin-top:16px"><div class="kicker">2-step sign-in</div>' +
-      '<p>Open your authenticator app (Google Authenticator or Microsoft Authenticator) and type the code it shows for <b>AFM Church Care</b>.</p>' +
+      '<p>Open your authenticator app (Google Authenticator or Microsoft Authenticator) and type the code it shows for <b>AFM Church Care</b> ' +
+      '(or <b>AFM HUB</b>, if you set it up in the HUB app).</p>' +
       '<form id="f-2s">' + codeField('code-2s') + '<button class="btn wide blue" type="submit">Continue</button></form><div id="msg-2s"></div>' +
       '<p class="meta" style="margin-top:14px">Lost your phone or deleted the app? Ask ' + esc(C.pastor) + ' to reset your 2-step sign-in, then sign in again ' +
       '(the pastor asks the person who looks after the app). <button class="back" type="button" id="out-2s">Sign out</button></p></div>';
@@ -836,9 +837,12 @@
             function (err) { $('join-msg').innerHTML = '<div class="banner bad">' + esc(Care.errText(err)) + '</div>'; });
         };
       }
-      // someone who already uses 2-step sign-in types the app's code before joining
+      // only the pastor or the PA type the app's code before joining; everyone else goes straight on
       function secondStepFirst(then) {
-        return Store.twoStep().then(function (two) { if (two.factor && two.level !== 'aal2') return twoStepCode(two.factor, then); then(); }, function () { then(); });
+        return Promise.all([Store.twoStep(), Store.me()]).then(function (r) {
+          if (r[0].factor && r[1] && r[1].kind === 'second_step') return twoStepCode(r[0].factor, then);
+          then();
+        }, function () { then(); });
       }
       Store.session().then(function (session) {
         if (session && Store.mode !== 'demo') { $('signout').hidden = false; return secondStepFirst(nameStep); }
