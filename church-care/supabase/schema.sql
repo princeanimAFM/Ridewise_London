@@ -174,10 +174,11 @@ create or replace function care.intl_phone(p text) returns text language sql imm
 $$;
 
 -- ---------- two-step sign-in ----------
--- Everyone on the team (pastor, PA, welcome team, leaders) uses an authenticator app as a second step after their email
--- code or Google sign-in, so someone who gets into their email still can't open Church Care. Team members who haven't set
--- it up yet can still come in without it until care.second_step_from() (the app asks them each time). A member may turn
--- it on too; then they need it as well. Supabase marks a sign-in that passed the second step with aal = 'aal2'.
+-- The pastor and the PA use an authenticator app as a second step after their email code or Google sign-in, so someone who
+-- gets into their email still can't open the most private parts of Church Care (prayer requests, care notes). Group leaders
+-- and the welcome team don't need it, even if they once set it up (owner's decision, 29 November 2026). A pastor or PA who
+-- hasn't set it up could still come in without it until care.second_step_from(). A member may turn it on for themselves;
+-- then they need it. Supabase marks a sign-in that passed the second step with aal = 'aal2'.
 create or replace function care.second_step_from() returns timestamptz language sql immutable as $$ select timestamptz '2026-11-28 00:00:00+00' $$;
 create or replace function care.has_second_step() returns boolean language sql stable security definer set search_path = care, public as $$
   select exists (select 1 from auth.mfa_factors f where f.user_id = auth.uid() and f.status = 'verified')
@@ -185,6 +186,8 @@ $$;
 create or replace function care.passed_second_step() returns boolean language sql stable as $$
   select coalesce(auth.jwt() ->> 'aal', '') = 'aal2'
 $$;
+-- The team roles that need the second step.
+create or replace function care.second_step_roles() returns text[] language sql immutable as $$ select array['pastor', 'pa']::text[] $$;
 
 -- The team member this sign-in belongs to, second step or not (whoami uses it to say what is still needed).
 create or replace function care.me_any() returns care.staff language sql stable security definer set search_path = care, public as $$
@@ -194,15 +197,21 @@ create or replace function care.me_any() returns care.staff language sql stable 
   order by s.created_at limit 1
 $$;
 revoke all on function care.me_any() from public, anon, authenticated;
--- The signed-in team member: once they have passed the second step (or while they may still come in without it).
--- Every team check (my_role, has_area, my_group, the table rules) goes through here.
+-- True for a signed-in group leader or welcome team member: they don't need the second step.
+create or replace function care.second_step_exempt() returns boolean language sql stable security definer set search_path = care, public as $$
+  select coalesce((select s.role <> all (care.second_step_roles()) from care.me_any() s where s.id is not null), false)
+$$;
+-- The signed-in team member. The pastor and the PA once they have passed the second step (or while they could still come
+-- in without it); leaders and the welcome team straight away. Every team check (my_role, has_area, my_group, the table
+-- rules) goes through here.
 create or replace function care.me() returns care.staff language sql stable security definer set search_path = care, public as $$
   select s.* from care.me_any() s
-  where s.id is not null and (care.passed_second_step() or (not care.has_second_step() and now() < care.second_step_from()))
+  where s.id is not null and (s.role <> all (care.second_step_roles()) or care.passed_second_step()
+                              or (not care.has_second_step() and now() < care.second_step_from()))
 $$;
--- A member who turned the second step on needs it too.
+-- A member who turned the second step on needs it too (leaders and the welcome team don't, even if they set it up).
 create or replace function care.member_ok() returns boolean language sql stable as $$
-  select care.passed_second_step() or not care.has_second_step()
+  select care.passed_second_step() or not care.has_second_step() or care.second_step_exempt()
 $$;
 create or replace function care.my_id()    returns uuid language sql stable as $$ select (care.me()).id $$;
 create or replace function care.my_role()  returns text language sql stable as $$ select (care.me()).role $$;
@@ -598,7 +607,8 @@ declare st care.staff := care.me(); anyone care.staff := care.me_any(); ph text 
   two boolean := care.has_second_step();
 begin
   -- signed in, but the second step is still to do: 'code' (type the app's code) or 'setup' (set the app up first)
-  if (anyone.id is not null and st.id is null) or (auth.uid() is not null and two and not care.passed_second_step()) then
+  if (anyone.id is not null and st.id is null)
+     or (auth.uid() is not null and two and not care.passed_second_step() and not care.second_step_exempt()) then
     return jsonb_build_object('kind', 'second_step', 'need', case when two then 'code' else 'setup' end,
                               'role', coalesce(anyone.role, 'member'), 'name', anyone.name);
   end if;
@@ -606,7 +616,8 @@ begin
   if st.id is not null then
     update care.staff set joined_app_at = coalesce(joined_app_at, now()), last_app_at = now() where id = st.id;
     return jsonb_build_object('kind', 'staff', 'id', st.id, 'name', st.name, 'role', st.role, 'group_id', st.group_id, 'areas', to_jsonb(st.areas), 'email', st.email, 'phone', st.phone,
-                              'second_step', case when two then 'on' else 'due' end, 'second_step_from', care.second_step_from());
+                              'second_step', case when st.role <> all (care.second_step_roles()) then 'not_needed' when two then 'on' else 'due' end,
+                              'second_step_from', care.second_step_from());
   end if;
   update care.members set last_app_at = now()
    where (login_phone is not null and login_phone = ph) or (login_email is not null and login_email = em);

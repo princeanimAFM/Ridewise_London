@@ -165,9 +165,9 @@
       if (!session) return signInScreen();
       $('signout').hidden = false;
       return Store.twoStep().then(function (two) {
-        // the app is set up: its code is needed before anything opens
-        if (two.factor && two.level !== 'aal2') return twoStepCode(two.factor, boot);
         return Store.me(session).then(function (me) {
+          // the pastor and the PA (and members who turned it on): the authenticator app's code, or setting the app up first.
+          // Group leaders and the welcome team go straight in.
           if (me && me.kind === 'second_step') return two.factor ? twoStepCode(two.factor, boot) : twoStepSetup({ required: true });
           if (!me) return notOnTeam(session.user.email || (session.user.phone ? '+' + session.user.phone : 'This account'));
           // team members who haven't set it up yet are asked each time the app opens, until the date it becomes needed
@@ -217,7 +217,7 @@
       '<h3 style="font-size:1.15rem;color:var(--navy-800);margin:4px 0">Add a second step to your sign-in</h3>' +
       '<p style="margin:6px 0 0">Church Care holds people\'s names, phone numbers and prayer requests. With 2-step sign-in you also type a code from an app on your phone, ' +
       'so no one else can open your account, even if they get into your email.</p>' +
-      (opts.required ? '<p class="meta" style="margin:8px 0 0">Everyone on the church team needs this to open Church Care. It takes about 2 minutes, once.</p>' : '') + '</div>' +
+      (opts.required ? '<p class="meta" style="margin:8px 0 0">The pastor and the PA need this to open Church Care, because they see prayer requests and private messages. It takes about 2 minutes, once.</p>' : '') + '</div>' +
       '<div class="card"><b>1. Install a free authenticator app</b><p class="meta" style="margin:4px 0 8px">Google Authenticator or Microsoft Authenticator. Skip this if you already have one.</p>' +
       '<div class="actions" style="margin:0"><a class="btn sm alt" href="https://play.google.com/store/apps/details?id=com.google.android.apps.authenticator2" target="_blank" rel="noopener">Android</a>' +
       '<a class="btn sm alt" href="https://apps.apple.com/app/google-authenticator/id388497605" target="_blank" rel="noopener">iPhone</a></div></div>' +
@@ -1281,12 +1281,12 @@
     teamTwoStep();
     var two = S.twoStepOn || {};
     return '<h2>Team & groups</h2><p class="meta">Only people on the team list can sign in, at <b>' + esc(url) + '</b>, with ' + signInWays().replace(/your /g, 'their ') + '. ' +
-      'Everyone on the team also uses 2-step sign-in: a code from an authenticator app on their phone. Group leaders see only their own group.</p>' +
+      'The pastor and the PA also use 2-step sign-in: a code from an authenticator app on their phone. Group leaders see only their own group.</p>' +
       '<div class="banner ok">To bring a leader in, tap <b>Invite leader</b> on their group below and send them the link. They choose their own sign-in.</div>' +
       '<h2 class="sec">Team</h2>' + people.map(function (x) {
         return '<div class="card tap" data-open="staff:' + x.id + '"><div class="row">' + avatar(x.name) + '<div class="grow"><div class="name">' + esc(x.name) + '</div>' +
           '<div class="meta">' + esc(roleText(x)) + '</div><div class="meta">' + (x.joined_app_at ? '<span class="pill reached">📱 On the app</span> ' : '<span class="pill new">Not joined yet</span> ') +
-          (!S.twoStepOn ? '' : two[x.id] ? '<span class="pill reached">🔐 2-step on</span> ' : x.joined_app_at ? '<span class="pill new">2-step not set up</span> ' : '') +
+          (!S.twoStepOn || !needsTwoStep(x) ? '' : two[x.id] ? '<span class="pill reached">🔐 2-step on</span> ' : x.joined_app_at ? '<span class="pill new">2-step not set up</span> ' : '') +
           esc([x.phone ? '+' + x.phone : '', x.email || ''].filter(Boolean).join(' · ')) + '</div></div><span class="meta">Edit ›</span></div></div>';
       }).join('') +
       '<div class="actions"><button class="btn" data-act="new-staff">+ Add a leader, PA or helper</button></div>' +
@@ -1329,12 +1329,15 @@
       if (S.sheet && /^(team|staff:)/.test(S.sheet)) openSheet(S.sheet, true);
     }, function () { S.twoStepBusy = false; });
   }
+  /** The pastor and the PA use 2-step sign-in; group leaders and the welcome team don't need it. */
+  function needsTwoStep(x) { return !!x && (x.role === 'pastor' || x.role === 'pa'); }
   function twoStepCard(x) {
     if (!isPastor()) return '';
     teamTwoStep();
     var on = S.twoStepOn && S.twoStepOn[x.id];
     return '<div class="card" style="margin-top:16px"><b>🔐 2-step sign-in</b><p class="meta" style="margin:4px 0 0">' +
-      (!S.twoStepOn ? 'Checking…' : on ? 'On since ' + esc(dayText(on)) + '.' : 'Not set up yet. They are asked to set it up when they open Church Care.') + '</p>' +
+      (!S.twoStepOn ? 'Checking…' : !needsTwoStep(x) ? 'Not needed for group leaders and the welcome team.' + (on ? ' They set it up earlier; it isn\'t asked for any more.' : '')
+        : on ? 'On since ' + esc(dayText(on)) + '.' : 'Not set up yet. They are asked to set it up when they open Church Care.') + '</p>' +
       (on && x.id !== S.me.id ? '<p class="meta" style="margin:6px 0">Lost their phone? Reset it: they are signed out on every phone and set it up again when they next sign in.</p>' +
         '<button class="btn sm alt" data-reset-step="' + x.id + '">Reset 2-step sign-in</button>' : '') + '</div>';
   }
