@@ -2,6 +2,7 @@ import { Platform } from 'react-native';
 import { biography } from '@/content/biography';
 import { handbook } from '@/content/handbook';
 import { liveMinistry as ministry } from './liveContent';
+import { givingOnWebsite } from './giving';
 import { buildInstructions } from './assistantKnowledge';
 import { quoteOfTheDay } from './content';
 
@@ -178,10 +179,13 @@ const intents: Intent[] = [
   {
     words: ['give', 'giving', 'donate', 'donation', 'offering', 'offerings', 'tithe', 'paypal', 'momo', 'cashapp', 'bank', 'seed'],
     phrases: ['cash app', 'mobile money', 'v cash'],
-    reply: () => ({
-      text: `Thank you for supporting the ministry! You can give by:\n${ministry.giving.methods.map((m) => `• ${m.label}: ${m.value}`).join('\n')}\nThe Give screen has copy buttons for each one.`,
-      actions: [go('Open Give', '/give'), { label: 'PayPal', url: ministry.contact.givingUrl }],
-    }),
+    // on iPhone, giving is on the church website only (see lib/giving.ts)
+    reply: () => givingOnWebsite
+      ? { text: 'Thank you for supporting the ministry! You can give through our website, theafmchurch.org: the Give screen opens it in Safari.', actions: [go('Open Give', '/give')] }
+      : {
+          text: `Thank you for supporting the ministry! You can give by:\n${ministry.giving.methods.map((m) => `• ${m.label}: ${m.value}`).join('\n')}\nThe Give screen has copy buttons for each one.`,
+          actions: [go('Open Give', '/give'), { label: 'PayPal', url: ministry.contact.givingUrl }],
+        },
   },
   {
     words: ['live', 'stream', 'streaming', 'watch', 'service', 'services', 'church'],

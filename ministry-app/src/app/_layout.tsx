@@ -8,6 +8,7 @@ import { refreshNotifications, supported as notificationsSupported } from '@/lib
 import { syncContent } from '@/lib/contentSync';
 import { notificationTarget } from '@/lib/notificationRoutes';
 import { UpdatePrompt } from '@/components/UpdatePrompt';
+import { usePhonePortrait } from '@/lib/orientation';
 import * as Notifications from 'expo-notifications';
 import { router } from 'expo-router';
 import { useEffect } from 'react';
@@ -15,6 +16,7 @@ import { Linking } from 'react-native';
 
 export default function RootLayout() {
   const t = useTheme();
+  usePhonePortrait();
   useEffect(() => {
     maybeAskForReview();
     // Daily quotes are scheduled after the latest quotes have loaded.

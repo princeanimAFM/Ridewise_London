@@ -1,5 +1,7 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useState } from 'react';
 import { Platform } from 'react-native';
+import * as AppleAuthentication from 'expo-apple-authentication';
+import * as Crypto from 'expo-crypto';
 import * as Linking from 'expo-linking';
 import * as WebBrowser from 'expo-web-browser';
 import type { Session } from '@supabase/supabase-js';
@@ -15,6 +17,10 @@ type AuthContext = {
   loading: boolean;
   refreshProfile: () => Promise<void>;
   signInWithGoogle: () => Promise<void>;
+  /** iPhone only (see useAppleSignIn). */
+  signInWithApple: () => Promise<void>;
+  /** Deletes the signed-in account and everything it saved, then signs out on this phone. */
+  deleteAccount: () => Promise<void>;
   signOut: () => Promise<void>;
 };
 
@@ -90,6 +96,57 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await completeGoogleSignIn(code);
   };
 
+  // Sign in with Apple (iPhone). Apple requires it next to Google sign-in (App Review Guideline 4.8).
+  // Apple gets a hash of a one-time random value and Supabase the value itself, so a stolen Apple token can't be replayed.
+  const signInWithApple = async () => {
+    if (!supabase) throw new Error('Accounts are not set up yet.');
+    const nonce = Crypto.randomUUID();
+    const hashed = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, nonce);
+    let credential: AppleAuthentication.AppleAuthenticationCredential;
+    try {
+      credential = await AppleAuthentication.signInAsync({
+        requestedScopes: [AppleAuthentication.AppleAuthenticationScope.FULL_NAME, AppleAuthentication.AppleAuthenticationScope.EMAIL],
+        nonce: hashed,
+      });
+    } catch (e) {
+      if ((e as { code?: string }).code === 'ERR_REQUEST_CANCELED') return; // closed the Apple sheet
+      throw e;
+    }
+    if (!credential.identityToken) throw new Error('Apple sign-in did not complete. Please try again.');
+    const { data, error } = await supabase.auth.signInWithIdToken({ provider: 'apple', token: credential.identityToken, nonce });
+    if (error) throw error;
+    // Apple shares the name only the first time someone signs in; keep it if the profile has no name yet.
+    const first = credential.fullName?.givenName?.trim() || null;
+    const last = credential.fullName?.familyName?.trim() || null;
+    if (data.user && (first || last)) {
+      const { data: p } = await supabase.from('profiles').select('first_name').eq('id', data.user.id).maybeSingle();
+      if (!p?.first_name) {
+        await supabase.from('profiles').update({ first_name: first, last_name: last }).eq('id', data.user.id);
+        await loadProfile(data.session);
+      }
+    }
+  };
+
+  // Deleting an account: the profile photo first (files can only be removed through storage, and only by their owner),
+  // then the database deletes the account, its profile, live-service comments, newsletter sign-up and sign-ins.
+  const deleteAccount = async () => {
+    if (!supabase || !session) throw new Error('Please sign in first.');
+    const uid = session.user.id;
+    const { data: files } = await supabase.storage.from('avatars').list(uid);
+    const paths = (files ?? []).map((f) => `${uid}/${f.name}`);
+    if (paths.length) {
+      const { error } = await supabase.storage.from('avatars').remove(paths);
+      if (error) throw error;
+    }
+    const { error } = await supabase.rpc('delete_my_account');
+    if (error) throw error;
+    // The account no longer exists, so only forget the sign-in on this phone.
+    await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+    setSession(null);
+    setProfile(null);
+    setIsOwner(false);
+  };
+
   const value: AuthContext = {
     session,
     profile,
@@ -97,6 +154,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     loading,
     refreshProfile: () => loadProfile(session),
     signInWithGoogle,
+    signInWithApple,
+    deleteAccount,
     signOut: async () => {
       await supabase?.auth.signOut();
     },
@@ -109,6 +168,16 @@ export function useAuth() {
   const ctx = useContext(Ctx);
   if (!ctx) throw new Error('useAuth must be used inside AuthProvider');
   return ctx;
+}
+
+/** True on an iPhone that can show Sign in with Apple (never on Android or the web). */
+export function useAppleSignIn() {
+  const [available, setAvailable] = useState(false);
+  useEffect(() => {
+    if (Platform.OS !== 'ios') return;
+    AppleAuthentication.isAvailableAsync().then(setAvailable, () => setAvailable(false));
+  }, []);
+  return available;
 }
 
 /** The name to greet the user by. */

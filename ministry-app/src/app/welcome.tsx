@@ -4,7 +4,8 @@ import { router } from 'expo-router';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useAuth } from '@/lib/auth';
+import * as AppleAuthentication from 'expo-apple-authentication';
+import { useAppleSignIn, useAuth } from '@/lib/auth';
 import { useContent } from '@/lib/liveContent';
 import { friendlyError } from '@/lib/supabase';
 import { markWelcomeDone } from '@/lib/welcome';
@@ -17,8 +18,9 @@ export default function Welcome() {
   const ministry = useContent();
   const t = useTheme();
   const insets = useSafeAreaInsets();
-  const { session, signInWithGoogle } = useAuth();
-  const [busy, setBusy] = useState(false);
+  const { session, signInWithGoogle, signInWithApple } = useAuth();
+  const apple = useAppleSignIn();
+  const [busy, setBusy] = useState<'' | 'google' | 'apple'>('');
   const [error, setError] = useState('');
 
   // Signed in (here, or on the sign-in screens opened from here): go to the app.
@@ -29,15 +31,15 @@ export default function Welcome() {
     else router.replace('/');
   }, [session]);
 
-  const google = async () => {
-    setBusy(true);
+  const run = async (which: 'google' | 'apple', signIn: () => Promise<void>) => {
+    setBusy(which);
     setError('');
     try {
-      await signInWithGoogle();
+      await signIn();
     } catch (e) {
       setError(friendlyError(e));
     } finally {
-      setBusy(false);
+      setBusy('');
     }
   };
 
@@ -72,8 +74,17 @@ export default function Welcome() {
 
           {!!error && <Text style={styles.error}>{error}</Text>}
 
+          {apple && (
+            <AppleAuthentication.AppleAuthenticationButton
+              buttonType={AppleAuthentication.AppleAuthenticationButtonType.CONTINUE}
+              buttonStyle={AppleAuthentication.AppleAuthenticationButtonStyle.WHITE}
+              cornerRadius={radius.md}
+              onPress={() => run('apple', signInWithApple)}
+              style={styles.apple}
+            />
+          )}
           {ministry.backend.googleSignIn && (
-            <Button label={busy ? 'Opening Google…' : 'Continue with Google'} icon="logo-google" variant="gold" onPress={google} style={styles.button} />
+            <Button label={busy === 'google' ? 'Opening Google…' : 'Continue with Google'} icon="logo-google" variant="gold" onPress={() => run('google', signInWithGoogle)} style={styles.button} />
           )}
           <Button label="Sign in with email" icon="mail-outline" onPress={() => router.push('/account')} style={[styles.button, { backgroundColor: t.primary, borderColor: t.primary }]} />
           <Button label="Create an account" icon="person-add-outline" variant="outline" color="#FFFFFF" onPress={() => router.push('/account/sign-up')} style={[styles.button, styles.outline]} />
@@ -99,6 +110,8 @@ const styles = StyleSheet.create({
   sub: { fontSize: 16, lineHeight: 23, marginTop: space.sm, marginBottom: space.lg },
   error: { color: '#FFB4AB', marginBottom: space.sm },
   button: { marginBottom: space.sm, borderRadius: radius.md, paddingVertical: 14 },
+  // Apple's own button: its colour and corners come from its props; it needs a set height and width
+  apple: { width: '100%', height: 50, marginBottom: space.sm },
   outline: { borderColor: 'rgba(255,255,255,0.6)' },
   guest: { alignSelf: 'center', paddingVertical: space.md },
   guestText: { color: '#FFFFFF', fontWeight: '600', textDecorationLine: 'underline' },

@@ -4,8 +4,9 @@ import * as Clipboard from 'expo-clipboard';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useContent } from '@/lib/liveContent';
 import { openLink } from '@/lib/links';
+import { givingOnWebsite, openWebsiteGiving } from '@/lib/giving';
 import { PhotoHero } from '@/components/PhotoHero';
-import { Body, Screen } from '@/components/ui';
+import { Body, Button, Screen } from '@/components/ui';
 import { fonts, radius, space, useTheme } from '@/theme';
 
 export default function Give() {
@@ -30,7 +31,14 @@ export default function Give() {
       </PhotoHero>
       <Body style={{ marginBottom: space.md }}>{ministry.giving.intro}</Body>
 
-      {ministry.giving.methods.map((m) => (
+      {givingOnWebsite ? (
+        // iPhone: offerings are given on the church website, in Safari (see lib/giving.ts)
+        <View style={[styles.web, { backgroundColor: t.surface, borderColor: t.border }]}>
+          <Ionicons name="globe-outline" size={28} color={t.accent} />
+          <Text style={[styles.webText, { color: t.text }]}>Give through our website, theafmchurch.org. It opens in Safari with all the ways to give.</Text>
+          <Button label="Give on our website" icon="open-outline" onPress={openWebsiteGiving} style={{ alignSelf: 'stretch' }} />
+        </View>
+      ) : ministry.giving.methods.map((m) => (
         <View key={m.id} style={[styles.row, { backgroundColor: t.surface, borderColor: t.border }]}>
           <View style={{ flex: 1 }}>
             <Text style={[styles.label, { color: t.accent }]}>{m.label.toUpperCase()}</Text>
@@ -65,4 +73,6 @@ const styles = StyleSheet.create({
   label: { fontSize: 12, fontWeight: '700', letterSpacing: 1 },
   value: { fontSize: 18, fontWeight: '700', marginTop: 2, fontVariant: ['tabular-nums'] },
   icon: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
+  web: { alignItems: 'center', gap: space.sm, padding: space.lg, borderRadius: radius.md, borderWidth: StyleSheet.hairlineWidth, marginBottom: space.sm },
+  webText: { fontSize: 16, lineHeight: 23, textAlign: 'center' },
 });

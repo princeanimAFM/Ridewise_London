@@ -5,6 +5,7 @@ import { ministry } from '@/content/ministry';
 import { openLink, shareApp } from '@/lib/links';
 import { displayName, useAuth } from '@/lib/auth';
 import { rateApp } from '@/lib/review';
+import { givingOnWebsite } from '@/lib/giving';
 import { Platform } from 'react-native';
 import { ListRow, Screen, SectionHeader } from '@/components/ui';
 import { space, useTheme } from '@/theme';
@@ -37,7 +38,7 @@ export default function More() {
       <ListRow icon="chatbox-ellipses-outline" title="Contact Us" subtitle="Social media, email & WhatsApp" onPress={() => router.push('/connect')} />
       <ListRow icon="hand-left-outline" title="Prayer Request" subtitle="We would love to pray with you" onPress={() => router.push('/prayer')} />
       <ListRow icon="radio-outline" title="Live Services" subtitle="Watch services streaming on YouTube" onPress={() => router.push('/live')} />
-      <ListRow icon="gift-outline" title="Give an Offering" subtitle="PayPal, Cash App, MoMo, V Cash, bank" onPress={() => router.push('/give')} />
+      <ListRow icon="gift-outline" title="Give an Offering" subtitle={givingOnWebsite ? 'On our website' : 'PayPal, Cash App, MoMo, V Cash, bank'} onPress={() => router.push('/give')} />
       <ListRow icon="mail-open-outline" title="Newsletter" subtitle="Get announcements by email or text" onPress={() => router.push('/subscribe')} />
       {Platform.OS !== 'web' && <ListRow icon="notifications-outline" title="Notifications" subtitle="Daily quote & announcements" onPress={() => router.push('/notifications')} />}
       <ListRow icon="calendar-outline" title="Announcements" subtitle="Upcoming programmes & flyers" onPress={() => router.push('/announcements')} />

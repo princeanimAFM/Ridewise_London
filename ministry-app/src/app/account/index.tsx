@@ -1,17 +1,28 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import * as AppleAuthentication from 'expo-apple-authentication';
 import * as ImagePicker from 'expo-image-picker';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { router } from 'expo-router';
 import { useContent } from '@/lib/liveContent';
-import { displayName, useAuth } from '@/lib/auth';
+import { displayName, useAppleSignIn, useAuth } from '@/lib/auth';
 import { friendlyError, storageUrl, supabase, uploadPickedImage } from '@/lib/supabase';
-import { openLink } from '@/lib/links';
 import { breachCount, leakedSignInMessage, setSignInLeak, useSignInLeak } from '@/lib/pwned';
 import { BackendComingSoon } from '@/components/ComingSoon';
 import { Divider, Field, Notice } from '@/components/form';
 import { Artwork, Button, Chip, ListRow, Screen, SectionHeader, Title, Body } from '@/components/ui';
-import { fonts, space, useTheme } from '@/theme';
+import { fonts, radius, space, useIsDark, useTheme } from '@/theme';
+
+/** Asks before something that can't be undone. The web app has no native alert, so it uses the browser's. */
+function confirmFirst(title: string, message: string, action: string): Promise<boolean> {
+  if (Platform.OS === 'web') return Promise.resolve(window.confirm(`${title}\n\n${message}`));
+  return new Promise((resolve) =>
+    Alert.alert(title, message, [
+      { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
+      { text: action, style: 'destructive', onPress: () => resolve(true) },
+    ], { cancelable: true, onDismiss: () => resolve(false) }),
+  );
+}
 
 export default function Account() {
   const { session, loading } = useAuth();
@@ -23,7 +34,9 @@ export default function Account() {
 
 function SignIn() {
   const ministry = useContent();
-  const { signInWithGoogle } = useAuth();
+  const { signInWithGoogle, signInWithApple } = useAuth();
+  const apple = useAppleSignIn();
+  const dark = useIsDark();
   const [mode, setMode] = useState<'email' | 'phone'>('email');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -77,12 +90,17 @@ function SignIn() {
         Sign in to manage your newsletter and stay connected with the AFM family.
       </Body>
 
-      {ministry.backend.googleSignIn && (
-        <>
-          <Button label="Continue with Google" icon="logo-google" variant="outline" onPress={() => run(signInWithGoogle)} />
-          <Divider label="or" />
-        </>
+      {apple && (
+        <AppleAuthentication.AppleAuthenticationButton
+          buttonType={AppleAuthentication.AppleAuthenticationButtonType.CONTINUE}
+          buttonStyle={dark ? AppleAuthentication.AppleAuthenticationButtonStyle.WHITE : AppleAuthentication.AppleAuthenticationButtonStyle.BLACK}
+          cornerRadius={radius.sm}
+          onPress={() => run(signInWithApple)}
+          style={styles.apple}
+        />
       )}
+      {ministry.backend.googleSignIn && <Button label="Continue with Google" icon="logo-google" variant="outline" onPress={() => run(signInWithGoogle)} />}
+      {(apple || ministry.backend.googleSignIn) && <Divider label="or" />}
 
       {ministry.backend.phoneSignIn && (
         <View style={styles.tabs}>
@@ -122,9 +140,9 @@ function SignIn() {
 }
 
 function MyAccount() {
-  const ministry = useContent();
   const t = useTheme();
-  const { session, profile, refreshProfile, signOut } = useAuth();
+  const { session, profile, refreshProfile, signOut, deleteAccount } = useAuth();
+  const [deleting, setDeleting] = useState(false);
   const [first, setFirst] = useState(profile?.first_name ?? '');
   const [last, setLast] = useState(profile?.last_name ?? '');
   const [saved, setSaved] = useState('');
@@ -174,6 +192,26 @@ function MyAccount() {
     setFirst(profile?.first_name ?? '');
     setLast(profile?.last_name ?? '');
   }, [profile?.first_name, profile?.last_name]);
+
+  const removeAccount = async () => {
+    setError('');
+    const ok = await confirmFirst(
+      'Delete your account?',
+      'This permanently deletes your AFM HUB account: your sign-in, name, photo, newsletter sign-up and live-service comments. It can’t be undone.',
+      'Delete',
+    );
+    if (!ok) return;
+    setDeleting(true);
+    try {
+      await deleteAccount();
+      if (Platform.OS === 'web') window.alert('Your account has been deleted.');
+      else Alert.alert('Account deleted', 'Your account and its data have been deleted. You can keep using the app without an account.');
+      router.replace('/');
+    } catch (e) {
+      setError(`Your account was not deleted: ${friendlyError(e)}`);
+      setDeleting(false);
+    }
+  };
 
   const save = async () => {
     setSaved('');
@@ -232,14 +270,9 @@ function MyAccount() {
       <SectionHeader title="Account" />
       <Button label="Change password" icon="key-outline" variant="outline" onPress={() => router.push('/account/forgot')} style={{ marginBottom: space.sm }} />
       <Button label="Sign out" icon="log-out-outline" variant="outline" onPress={signOut} style={{ marginBottom: space.sm }} />
-      <Button
-        label="Request account deletion"
-        icon="trash-outline"
-        variant="outline"
-        onPress={() => openLink(`mailto:${ministry.contact.email}?subject=${encodeURIComponent('Delete my AFM HUB account')}&body=${encodeURIComponent(`Please delete my account: ${session?.user.email ?? session?.user.phone ?? ''}`)}`)}
-      />
+      <Button label={deleting ? 'Deleting…' : 'Delete my account'} icon="trash-outline" variant="outline" color="#C62828" onPress={deleting ? () => {} : removeAccount} />
       <Text style={{ color: t.textMuted, marginTop: space.sm, fontSize: 13 }}>
-        To delete your account and data, email {ministry.contact.email}. We will confirm within 30 days.
+        Deletes your account and its data straight away. Announcements and sermons you published as an admin stay, without your name.
       </Text>
     </Screen>
   );
@@ -248,6 +281,7 @@ function MyAccount() {
 const styles = StyleSheet.create({
   tabs: { flexDirection: 'row', gap: space.sm, marginBottom: space.md },
   links: { flexDirection: 'row', gap: space.sm, marginTop: space.md },
+  apple: { width: '100%', height: 46, marginBottom: space.sm },
   flex: { flex: 1 },
   hello: { fontFamily: fonts.serif, fontSize: 26, fontWeight: '700' },
   header: { flexDirection: 'row', alignItems: 'center', gap: space.md, marginBottom: space.lg },
