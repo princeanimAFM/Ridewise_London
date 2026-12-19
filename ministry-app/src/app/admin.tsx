@@ -48,8 +48,8 @@ function OwnerDashboard() {
   const [busy, setBusy] = useState<string>('');
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
-  /** Per recent announcement: subscribers whose email failed and never went through. */
-  const [failedEmails, setFailedEmails] = useState<Record<string, number>>({});
+  /** Per recent announcement with failed emails: how many never went through, and how many people did get it. */
+  const [emailStatus, setEmailStatus] = useState<Record<string, EmailStatus>>({});
   const [resendNote, setResendNote] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
   const load = useCallback(async () => {
@@ -62,9 +62,12 @@ function OwnerDashboard() {
     if (row) setCounts({ total: Number(row.total), email: Number(row.email), sms: Number(row.sms), push: Number(row.push ?? 0) });
     const list = (a as Announcement[]) ?? [];
     setRecent(list);
-    const failed: Record<string, number> = {};
-    for (const x of list.filter((x) => x.sent_at && x.send_email && x.failed_count > 0)) failed[x.id] = await missedEmails(x.id);
-    setFailedEmails(failed);
+    const status: Record<string, EmailStatus> = {};
+    for (const x of list.filter((x) => x.sent_at && x.send_email && x.failed_count > 0)) {
+      const s = await emailDeliveries(x.id);
+      if (s.missed > 0) status[x.id] = s;
+    }
+    setEmailStatus(status);
   }, [profile?.is_admin]);
 
   useEffect(() => {
@@ -187,13 +190,18 @@ function OwnerDashboard() {
     });
 
   /** Emails the announcement again to the subscribers whose email failed (nothing else is repeated). */
-  const resend = async (id: string) => {
-    setBusy(`resend-${id}`);
+  const resend = async (a: Announcement) => {
+    setBusy(`resend-${a.id}`);
     setResendNote(null);
     try {
-      const { data, error } = await supabase!.functions.invoke('send-announcement', { body: { announcement_id: id, retry_failed_emails: true } });
-      if (error) throw new Error((await errorText(error)) || 'Resending failed.');
-      if (data?.error) throw new Error(data.error);
+      const res = await supabase!.functions.invoke('send-announcement', { body: { announcement_id: a.id, retry_failed_emails: true } });
+      const problem = res.error ? (await errorText(res.error)) || 'Resending failed.' : res.data?.error;
+      let data: ResendResult;
+      if (!problem) data = res.data;
+      // The older email sender sends an announcement only once. When none of its emails went out, send it again by email only.
+      else if (/already been sent/i.test(problem) && emailStatus[a.id]?.delivered === 0) data = await resendByEmailOnly(a);
+      else if (/already been sent/i.test(problem)) throw new Error('Some people already have this email, so only the failed ones can be resent. That needs the email sender update first.');
+      else throw new Error(problem);
       if (!data.retried) setResendNote({ kind: 'success', text: 'Nothing to resend: everyone still subscribed has this email.' });
       else if (!data.emailFailed) setResendNote({ kind: 'success', text: `Sent. ${data.emailSent} email${data.emailSent === 1 ? '' : 's'} went out.` });
       else setResendNote({ kind: 'error', text: `${data.emailSent} sent, ${data.emailFailed} failed again${data.firstError ? `: ${data.firstError}` : ''}` });
@@ -303,12 +311,12 @@ function OwnerDashboard() {
             <Text style={{ color: t.textMuted, fontSize: 13, marginTop: 2 }}>
               {a.sent_at ? `Sent ${formatDate(a.sent_at.slice(0, 10))} · ${a.sent_count} delivered${a.failed_count ? `, ${a.failed_count} failed` : ''}` : a.published ? 'Published, not sent' : 'Draft'}
             </Text>
-            {(failedEmails[a.id] ?? 0) > 0 && (
+            {!!emailStatus[a.id] && (
               <Button
-                label={busy === `resend-${a.id}` ? 'Sending…' : `Resend ${failedEmails[a.id]} failed email${failedEmails[a.id] === 1 ? '' : 's'}`}
+                label={busy === `resend-${a.id}` ? 'Sending…' : `Resend ${emailStatus[a.id].missed} failed email${emailStatus[a.id].missed === 1 ? '' : 's'}`}
                 icon="refresh-outline"
                 variant="outline"
-                onPress={() => { if (!busy) resend(a.id); }}
+                onPress={() => { if (!busy) resend(a); }}
                 style={{ marginTop: space.sm, alignSelf: 'flex-start' }}
               />
             )}
@@ -319,8 +327,11 @@ function OwnerDashboard() {
   );
 }
 
-/** How many subscribers' emails for this announcement failed and never went through (from the delivery log). */
-async function missedEmails(announcementId: string): Promise<number> {
+type EmailStatus = { missed: number; delivered: number };
+type ResendResult = { retried: number; emailSent: number; emailFailed: number; firstError?: string };
+
+/** From the delivery log: subscribers whose email for this announcement failed and never went through, and how many got it. */
+async function emailDeliveries(announcementId: string): Promise<EmailStatus> {
   const rows: { subscriber_id: string | null; status: string }[] = [];
   for (let from = 0; ; from += 1000) {
     const { data, error } = await supabase!.from('deliveries').select('subscriber_id, status')
@@ -330,7 +341,35 @@ async function missedEmails(announcementId: string): Promise<number> {
     if (data.length < 1000) break;
   }
   const got = new Set(rows.filter((r) => r.status === 'sent').map((r) => r.subscriber_id));
-  return new Set(rows.filter((r) => r.status === 'failed' && r.subscriber_id && !got.has(r.subscriber_id)).map((r) => r.subscriber_id)).size;
+  const missed = new Set(rows.filter((r) => r.status === 'failed' && r.subscriber_id && !got.has(r.subscriber_id)).map((r) => r.subscriber_id));
+  return { missed: missed.size, delivered: got.size };
+}
+
+/**
+ * For the older email sender, which sends an announcement only once, and only when none of its emails went out: marks it
+ * as not sent, with app notifications and texts switched off, sends it (so only the emails go), then puts back how it was
+ * sent and adds the new emails to its counts. Members see no change; the delivery log records who got it.
+ */
+async function resendByEmailOnly(a: Announcement): Promise<ResendResult> {
+  const db = supabase!;
+  const before = { sent_at: a.sent_at, send_push: a.send_push ?? false, send_sms: a.send_sms, sent_count: a.sent_count, failed_count: a.failed_count };
+  const { error } = await db.from('announcements').update({ sent_at: null, send_push: false, send_sms: false }).eq('id', a.id);
+  if (error) throw error;
+  let result: { emailSent?: number; emailFailed?: number } | null = null;
+  try {
+    const res = await db.functions.invoke('send-announcement', { body: { announcement_id: a.id } });
+    if (res.error) throw new Error((await errorText(res.error)) || 'Resending failed.');
+    if (res.data?.error) throw new Error(res.data.error);
+    result = res.data;
+  } finally {
+    const sent = result?.emailSent ?? 0;
+    await db.from('announcements').update({
+      sent_at: before.sent_at, send_push: before.send_push, send_sms: before.send_sms,
+      sent_count: before.sent_count + sent, failed_count: Math.max(0, before.failed_count - sent),
+    }).eq('id', a.id);
+  }
+  const sent = result?.emailSent ?? 0, failed = result?.emailFailed ?? 0;
+  return { retried: sent + failed, emailSent: sent, emailFailed: failed };
 }
 
 /** Reads the JSON error message from a failed function call. */

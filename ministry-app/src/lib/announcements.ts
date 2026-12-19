@@ -17,6 +17,7 @@ export type Announcement = {
   published: boolean;
   send_email: boolean;
   send_sms: boolean;
+  send_push?: boolean;
 };
 
 /** Published announcements, newest first. */
