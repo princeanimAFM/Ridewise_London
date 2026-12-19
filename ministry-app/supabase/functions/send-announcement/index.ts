@@ -2,8 +2,10 @@
  * send-announcement — emails and/or texts an announcement to every subscriber,
  * greeting each by first name. Called from the owner dashboard in the app.
  *
- * POST { announcement_id: string, test_email?: string }
+ * POST { announcement_id: string, test_email?: string, retry_failed_emails?: boolean }
  *   test_email: send a single preview to this address instead of everyone.
+ *   retry_failed_emails: for an announcement already sent, email again only the subscribers whose email failed
+ *     (and never went through) and who are still subscribed. No app notifications or texts are repeated.
  *
  * Secrets (Supabase → Edge Functions → Secrets):
  *   BREVO_API_KEY, NEWSLETTER_FROM_EMAIL, NEWSLETTER_FROM_NAME   (email)
@@ -16,6 +18,7 @@ import { sendPush } from '../_shared/push.ts';
 import { type Brand, renderEmail, renderSms } from '../_shared/newsletter.ts';
 
 type Subscriber = { id: string; first_name: string; email: string | null; phone: string | null; unsubscribe_token: string };
+type Delivery = { announcement_id: string; subscriber_id: string; channel: 'email' | 'sms'; status: 'sent' | 'failed'; error: string | null };
 
 const env = (k: string) => Deno.env.get(k) ?? '';
 
@@ -79,7 +82,7 @@ Deno.serve(async (req) => {
   const admin = await requireAdmin(req);
   if (!admin) return json({ error: 'Only the owner account can send announcements.' }, 403);
 
-  let payload: { announcement_id?: string; test_email?: string };
+  let payload: { announcement_id?: string; test_email?: string; retry_failed_emails?: boolean };
   try {
     payload = await req.json();
   } catch {
@@ -110,10 +113,56 @@ Deno.serve(async (req) => {
     }
   }
 
+  // Resend the emails that failed (for example when the email service refused them), once the problem is fixed.
+  if (payload.retry_failed_emails) {
+    if (!a.sent_at) return json({ error: 'This announcement has not been sent yet.' }, 409);
+    if (!a.send_email) return json({ error: 'This announcement was not sent by email.' }, 400);
+    if (!env('BREVO_API_KEY')) return json({ error: 'Email sending is not set up yet (BREVO_API_KEY missing).' }, 400);
+    const rows: { subscriber_id: string | null; status: string }[] = [];
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await db.from('deliveries').select('subscriber_id, status')
+        .eq('announcement_id', a.id).eq('channel', 'email').order('id').range(from, from + 999);
+      if (error) return json({ error: error.message }, 500);
+      rows.push(...(data ?? []));
+      if (!data || data.length < 1000) break;
+    }
+    const got = new Set(rows.filter((r) => r.status === 'sent').map((r) => r.subscriber_id));
+    const missing = [...new Set(rows.filter((r) => r.status === 'failed' && r.subscriber_id && !got.has(r.subscriber_id)).map((r) => r.subscriber_id!))];
+    const subs: Subscriber[] = [];
+    for (let i = 0; i < missing.length; i += 200) {
+      const { data, error } = await db.from('subscribers').select('id, first_name, email, phone, unsubscribe_token')
+        .in('id', missing.slice(i, i + 200)).eq('email_opt_in', true);
+      if (error) return json({ error: error.message }, 500);
+      subs.push(...((data ?? []) as Subscriber[]).filter((s) => s.email));
+    }
+    const retry = { retried: subs.length, emailSent: 0, emailFailed: 0, firstError: '' };
+    const retryLog: Delivery[] = [];
+    await pool(subs, 5, async (s) => {
+      const url = unsubUrl(s, 'email');
+      const email = renderEmail({ brand, announcement, firstName: s.first_name, headerImageUrl, unsubscribeUrl: url });
+      try {
+        await sendEmail(brand, { email: s.email!, name: s.first_name }, email.subject, email.html, email.text, url);
+        retry.emailSent++;
+        retryLog.push({ announcement_id: a.id, subscriber_id: s.id, channel: 'email', status: 'sent', error: null });
+      } catch (e) {
+        retry.emailFailed++;
+        if (!retry.firstError) retry.firstError = String(e).slice(0, 200);
+        retryLog.push({ announcement_id: a.id, subscriber_id: s.id, channel: 'email', status: 'failed', error: String(e).slice(0, 300) });
+      }
+    });
+    for (let i = 0; i < retryLog.length; i += 500) await db.from('deliveries').insert(retryLog.slice(i, i + 500));
+    if (retry.emailSent) {
+      await db.from('announcements')
+        .update({ sent_count: (a.sent_count ?? 0) + retry.emailSent, failed_count: Math.max(0, (a.failed_count ?? 0) - retry.emailSent) })
+        .eq('id', a.id);
+    }
+    return json(retry);
+  }
+
   if (a.sent_at) return json({ error: 'This announcement has already been sent.' }, 409);
 
   const results = { emailSent: 0, emailFailed: 0, smsSent: 0, smsFailed: 0, pushSent: 0, pushFailed: 0, skipped: [] as string[] };
-  const log: { announcement_id: string; subscriber_id: string; channel: 'email' | 'sms'; status: 'sent' | 'failed'; error: string | null }[] = [];
+  const log: Delivery[] = [];
 
   if (a.send_email) {
     if (!env('BREVO_API_KEY')) results.skipped.push('email (not set up yet)');

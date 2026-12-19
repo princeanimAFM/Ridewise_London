@@ -48,6 +48,9 @@ function OwnerDashboard() {
   const [busy, setBusy] = useState<string>('');
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  /** Per recent announcement: subscribers whose email failed and never went through. */
+  const [failedEmails, setFailedEmails] = useState<Record<string, number>>({});
+  const [resendNote, setResendNote] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
   const load = useCallback(async () => {
     if (!supabase || !profile?.is_admin) return;
@@ -57,7 +60,11 @@ function OwnerDashboard() {
     ]);
     const row = Array.isArray(c) ? c[0] : c;
     if (row) setCounts({ total: Number(row.total), email: Number(row.email), sms: Number(row.sms), push: Number(row.push ?? 0) });
-    setRecent((a as Announcement[]) ?? []);
+    const list = (a as Announcement[]) ?? [];
+    setRecent(list);
+    const failed: Record<string, number> = {};
+    for (const x of list.filter((x) => x.sent_at && x.send_email && x.failed_count > 0)) failed[x.id] = await missedEmails(x.id);
+    setFailedEmails(failed);
   }, [profile?.is_admin]);
 
   useEffect(() => {
@@ -179,6 +186,25 @@ function OwnerDashboard() {
       load();
     });
 
+  /** Emails the announcement again to the subscribers whose email failed (nothing else is repeated). */
+  const resend = async (id: string) => {
+    setBusy(`resend-${id}`);
+    setResendNote(null);
+    try {
+      const { data, error } = await supabase!.functions.invoke('send-announcement', { body: { announcement_id: id, retry_failed_emails: true } });
+      if (error) throw new Error((await errorText(error)) || 'Resending failed.');
+      if (data?.error) throw new Error(data.error);
+      if (!data.retried) setResendNote({ kind: 'success', text: 'Nothing to resend: everyone still subscribed has this email.' });
+      else if (!data.emailFailed) setResendNote({ kind: 'success', text: `Sent. ${data.emailSent} email${data.emailSent === 1 ? '' : 's'} went out.` });
+      else setResendNote({ kind: 'error', text: `${data.emailSent} sent, ${data.emailFailed} failed again${data.firstError ? `: ${data.firstError}` : ''}` });
+      await load();
+    } catch (e) {
+      setResendNote({ kind: 'error', text: friendlyError(e) });
+    } finally {
+      setBusy('');
+    }
+  };
+
   const audience = (sendEmail ? counts?.email ?? 0 : 0) + (sendSms ? counts?.sms ?? 0 : 0) + (sendPush ? counts?.push ?? 0 : 0);
 
   return (
@@ -267,6 +293,7 @@ function OwnerDashboard() {
       )}
 
       <SectionHeader title="Recent announcements" />
+      {!!resendNote && <Notice kind={resendNote.kind}>{resendNote.text}</Notice>}
       {recent.length === 0 && <Body muted>None yet.</Body>}
       {recent.map((a) => (
         <View key={a.id} style={[styles.recent, { backgroundColor: t.surface, borderColor: t.border }]}>
@@ -276,11 +303,34 @@ function OwnerDashboard() {
             <Text style={{ color: t.textMuted, fontSize: 13, marginTop: 2 }}>
               {a.sent_at ? `Sent ${formatDate(a.sent_at.slice(0, 10))} · ${a.sent_count} delivered${a.failed_count ? `, ${a.failed_count} failed` : ''}` : a.published ? 'Published, not sent' : 'Draft'}
             </Text>
+            {(failedEmails[a.id] ?? 0) > 0 && (
+              <Button
+                label={busy === `resend-${a.id}` ? 'Sending…' : `Resend ${failedEmails[a.id]} failed email${failedEmails[a.id] === 1 ? '' : 's'}`}
+                icon="refresh-outline"
+                variant="outline"
+                onPress={() => { if (!busy) resend(a.id); }}
+                style={{ marginTop: space.sm, alignSelf: 'flex-start' }}
+              />
+            )}
           </View>
         </View>
       ))}
     </Screen>
   );
+}
+
+/** How many subscribers' emails for this announcement failed and never went through (from the delivery log). */
+async function missedEmails(announcementId: string): Promise<number> {
+  const rows: { subscriber_id: string | null; status: string }[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await supabase!.from('deliveries').select('subscriber_id, status')
+      .eq('announcement_id', announcementId).eq('channel', 'email').order('id').range(from, from + 999);
+    if (error || !data) break;
+    rows.push(...data);
+    if (data.length < 1000) break;
+  }
+  const got = new Set(rows.filter((r) => r.status === 'sent').map((r) => r.subscriber_id));
+  return new Set(rows.filter((r) => r.status === 'failed' && r.subscriber_id && !got.has(r.subscriber_id)).map((r) => r.subscriber_id)).size;
 }
 
 /** Reads the JSON error message from a failed function call. */
