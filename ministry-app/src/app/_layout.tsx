@@ -82,6 +82,7 @@ export default function RootLayout() {
         <Stack.Screen name="admin" options={{ title: 'Owner Dashboard' }} />
         <Stack.Screen name="admins" options={{ title: 'Admins' }} />
         <Stack.Screen name="live-requests" options={{ title: 'Prayer Requests' }} />
+        <Stack.Screen name="live-reports" options={{ title: 'Reported Comments' }} />
         <Stack.Screen name="subscribers" options={{ title: 'Subscribers' }} />
         <Stack.Screen name="library/index" options={{ title: 'Library' }} />
         <Stack.Screen name="library/[id]" options={{ title: 'Library' }} />

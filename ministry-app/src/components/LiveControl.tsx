@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { goLive, useLiveMessages, useLiveSession } from '@/lib/liveService';
+import { useReportedComments } from '@/lib/liveModeration';
 import { friendlyError } from '@/lib/supabase';
 import { Field, Notice } from './form';
 import { Body, Button } from './ui';
@@ -14,6 +15,7 @@ export function LiveControl() {
   const t = useTheme();
   const { session, reload } = useLiveSession();
   const { messages } = useLiveMessages(session?.id);
+  const reports = useReportedComments(true);
   const [title, setTitle] = useState(DEFAULT_TITLE);
   const [confirming, setConfirming] = useState<'start' | 'end' | null>(null);
   const [busy, setBusy] = useState(false);
@@ -44,6 +46,9 @@ export function LiveControl() {
     <View style={[styles.card, { backgroundColor: t.surface, borderColor: session ? '#C62828' : t.border }]}>
       {!!error && <Notice kind="error">{error}</Notice>}
       {!!note && <Notice kind="success">{note}</Notice>}
+      {((reports.items?.length ?? 0) > 0 || reports.stopped.length > 0) && (
+        <Button label={reports.waiting ? `Reported comments (${reports.waiting} to check)` : 'Reported comments'} icon="flag-outline" variant="outline" onPress={() => router.push('/live-reports')} style={{ marginBottom: space.md }} />
+      )}
 
       {session ? (
         <>
