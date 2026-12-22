@@ -35,6 +35,7 @@ Ideas agreed with the owner, to build later. Nothing here is started or publishe
 - Done in the code (9.0.1): Sign in with Apple, in-app account deletion, giving via the website in Safari, iPhone only (no iPad).
 - One-time Apple set-up: an App Store Connect API key (Team key, Admin) uploaded on expo.dev as a Sensitive file variable, then one guided `eas credentials` run (distribution certificate, provisioning profile, push key, and the key for EAS Submit); delete the variable afterwards.
 - Supabase: switch on the Apple provider with client ID `com.afm.hub` (native sign-in needs no secret key).
+- Later: when someone who used Sign in with Apple deletes their account, also revoke their Apple token (Apple says apps "should"; it needs a Sign in with Apple private key and a small server function). Deleting the account works without it.
 - Apple Developer Program for the church ($99 a year). Enrolling as an organisation needs the church's D-U-N-S number (free from Dun & Bradstreet, takes a few days); an individual account is quicker but shows a person's name on the store.
 - App Store Connect: create the app (bundle ID `com.afm.hub`, already set in app.json), privacy policy link (afm-hub.expo.app/privacy.html), privacy labels, age rating, support URL.
 - Sign in with Apple: the app offers Google sign-in, so Apple requires Sign in with Apple as well (guideline 4.8). Add it on iPhone (expo-apple-authentication + Supabase Apple provider).
